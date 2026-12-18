@@ -1,0 +1,63 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Lo minimo que tiene que existir antes de Terraform, el state y el rol que aplica.
+
+Parameters:
+  ApplyPolicyArn: {Type: String, Default: 'arn:aws:iam::aws:policy/AdministratorAccess'}
+
+Resources:
+  # --- State: privado, versionado y solo por TLS ---
+  StateBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub tfstate-${AWS::AccountId}-${AWS::Region}
+      VersioningConfiguration: {Status: Enabled}
+      OwnershipControls: {Rules: [{ObjectOwnership: BucketOwnerEnforced}]}
+      PublicAccessBlockConfiguration:
+        {BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true}
+
+  StateBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref StateBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Deny
+            Principal: '*'
+            Action: s3:*
+            Resource:
+              - !GetAtt StateBucket.Arn
+              - !Sub ${StateBucket.Arn}/*
+            Condition: {Bool: {aws:SecureTransport: 'false'}}
+
+  # --- terraform-apply: solo lo usa el proyecto de CodeBuild del mismo nombre, tras la aprobacion ---
+  ApplyRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: terraform-apply
+      ManagedPolicyArns: [!Ref ApplyPolicyArn]
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: codebuild.amazonaws.com}
+            Action: sts:AssumeRole
+            Condition:
+              ArnLike:
+                aws:SourceArn: !Sub arn:aws:codebuild:*:${AWS::AccountId}:project/terraform-apply
+      Policies:
+        # Terraform no puede tocar el rol con el que se ejecuta.
+        - PolicyName: protect-baseline
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Deny
+                Action:
+                  - iam:Attach*
+                  - iam:Delete*
+                  - iam:Detach*
+                  - iam:Put*
+                  - iam:Update*
+                Resource: !Sub arn:aws:iam::${AWS::AccountId}:role/terraform-*
