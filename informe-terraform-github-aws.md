@@ -447,6 +447,28 @@ graph TB
 | Privado con Enterprise | sí | A, B, C o E con environments |
 | Privado con Free, Pro o Team | **no** | [opción D](#d-codepipeline-con-codebuild) para todos los stacks, también los que no necesitan red privada; o [HCP Terraform](#79-hcp-terraform-con-agentes) si ya lo usas |
 
+#### B o C con un repo privado con Enterprise
+
+Enterprise no inclina la balanza: la aprobación obligatoria funciona igual en las dos, con el mismo `environment` en el job `apply`. Lo
+que sigue distinguiéndolas:
+
+| | B · GitHub lanza CodeBuild | C · CodeBuild como runner |
+|---|---|---|
+| Workflows | más complejos: empaqueta el código, lo sube a S3 y lanza el build | los de la opción A; solo cambia `runs-on` |
+| Qué corre en la VPC | solo el buildspec fijo de los dos proyectos | cualquier step de cualquier job que pida la etiqueta, también de una rama de PR |
+| Integración entre AWS y GitHub | ninguna: GitHub llama a AWS con OIDC | conexión de CodeConnections, GitHub App y webhook |
+| Logs | los copia la action desde CodeBuild | nativos en el job |
+| Minutos de GitHub | el job espera mientras corre el build y los consume | no consume: el job corre en CodeBuild |
+| Riesgo de precio | ninguno | el cargo aplazado a los runners self-hosted ([apartado 5](#5-costes)) |
+
+- **Si en la VPC solo se ejecuta Terraform, B.** Hay menos superficie: ni GitHub App instalada ni webhook, y un PR no puede meter steps
+  propios dentro de la VPC.
+- **Si en la VPC hacen falta más cosas, C.** Tests de integración, `kubectl`, migraciones o varios steps encadenados se escriben como
+  workflows normales; en B habría que meterlos en buildspecs.
+- **La ventaja de B es menor de lo que parece.** En B, el plan de un PR también ejecuta en la VPC el código Terraform del PR, y Terraform
+  puede lanzar comandos, por ejemplo con el data source `external`. En C basta con editar el workflow; en B hay que esconderlo en el
+  Terraform. En las dos, limita quién puede abrir PRs que se planifican dentro de la VPC.
+
 Lanzar el `apply` a mano con `workflow_dispatch` no sustituye a la aprobación: lo puede hacer cualquiera con permiso de escritura, y AWS no
 distingue quién lo revisó.
 
@@ -498,10 +520,10 @@ Para aprobar: abre la ejecución en *Actions*, lee la salida del job `plan` y pu
 
 | | Opción | Red privada | Dónde se aprueba | Paso manual por cuenta | USD al mes por cuenta* | Encaja si… |
 |---|---|:--:|---|---|--:|---|
-| **A** | Runner de GitHub | no | GitHub | ninguno | 0–3 | el stack solo usa APIs de AWS |
-| **B** | **GitHub lanza CodeBuild** (recomendada) | sí | GitHub | ninguno | 5–8 | quieres que todo lo cree Terraform |
-| **C** | CodeBuild como runner de GitHub | sí | GitHub | autorizar la conexión | 5 | repo privado y workflows que usan *actions* |
-| **D** | CodePipeline + CodeBuild | sí | **AWS** | autorizar la conexión | 6 | GitHub no puede exigir aprobador |
+| **A** | Runner de GitHub [link](https://github.com/VanGoMu/terraform-github-runner) | no | GitHub | ninguno | 0–3 | el stack solo usa APIs de AWS |
+| **B** | **GitHub lanza CodeBuild** (recomendada) [link](https://github.com/VanGoMu/terraform-codebuild-wf-dispatch) | sí | GitHub | ninguno | 5–8 | quieres que todo lo cree Terraform |
+| **C** | CodeBuild como runner de GitHub [link](https://github.com/VanGoMu/terraform-codebuild-runner-deploy) | sí | GitHub | autorizar la conexión | 5 | repo privado y workflows que usan *actions* |
+| **D** | CodePipeline + CodeBuild [link](https://github.com/VanGoMu/terraform-codepipeline-codebuild) | sí | **AWS** | autorizar la conexión | 6 | GitHub no puede exigir aprobador |
 | **E** | EC2 con el runner | sí | GitHub | registrar el runner | 18 | VPC compartida, o jobs largos y muy frecuentes |
 
 \* 100 ejecuciones de 5 minutos; cálculo en el [apartado 5](#5-costes).
@@ -942,6 +964,8 @@ sequenceDiagram
 - **A favor:** las *actions* funcionan igual, y cada job estrena máquina.
 - **En contra:** solo para repos privados, porque el pull request de un desconocido podría ejecutar código en tu VPC. Y si el
   proyecto no existe, el job **se queda en cola sin error claro**.
+- **Frente a B:** con un repo privado con Enterprise, las dos aprueban igual. Cuándo conviene cada una está en
+  [B o C con un repo privado con Enterprise](#b-o-c-con-un-repo-privado-con-enterprise).
 
 Primero, la conexión. Nace en estado `PENDING` y alguien la autoriza en la consola (*Developer Tools → Connections*),
 instalando la GitHub App:
